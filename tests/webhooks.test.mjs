@@ -8,7 +8,10 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { actionGeneric, internalActionGeneric, httpActionGeneric, httpRouter, anyApi, getFunctionName } from "convex/server";
+import {
+  actionGeneric, internalActionGeneric, httpActionGeneric, httpRouter, anyApi, getFunctionName,
+  internalMutationGeneric, mutationGeneric,
+} from "convex/server";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const require = createRequire(import.meta.url);
@@ -61,6 +64,33 @@ function loadModule(file, overrides = {}) {
 
 function loadHandler(file, exportName) {
   return loadModule(file)[exportName]._handler;
+}
+
+const sync = loadModule(join(root, "sync.ts"), {
+  "./_generated/server": { mutation: mutationGeneric, internalMutation: internalMutationGeneric },
+});
+
+for (const [field, key, column, item] of [
+  ["asset", "playback_ids", "playbackIds", { id: "playback" }],
+  ["asset", "tracks", "tracks", { id: "track", type: "text" }],
+  ["liveStream", "playback_ids", "playbackIds", { id: "playback" }],
+  ["liveStream", "recent_asset_ids", "recentAssetIds", "asset"],
+]) {
+  test(`sync: ${field} keeps omitted ${key} but clears an empty list`, async () => {
+    const upsert = field === "asset" ? sync.upsertAssetFromPayloadPublic : sync.upsertLiveStreamFromPayloadPublic;
+    const row = { _id: "existing" };
+    const db = {
+      query: () => ({ withIndex: () => ({ unique: async () => row }) }),
+      patch: async (_table, _id, patch) => { Object.assign(row, patch); },
+    };
+    const update = (data) => upsert._handler({ db }, { [field]: { id: "mux-id", ...data } });
+    await update({ [key]: [item] });
+    await update({ status: "updated" });
+    assert.equal(row[column].length, 1);
+
+    await update({ [key]: [] });
+    assert.deepEqual(row[column], []);
+  });
 }
 
 function signedHeaders(body, { key = secret, timestamp = Math.floor(Date.now() / 1000) } = {}) {

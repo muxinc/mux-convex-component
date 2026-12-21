@@ -39,6 +39,8 @@ function asPlaybackIds(value: unknown): Array<{ id: string; policy?: string }> |
   if (!Array.isArray(value)) {
     return undefined;
   }
+  // An explicit empty list clears the stored IDs. Omitted fields skip the patch.
+  if (value.length === 0) return [];
   const mapped = value
     .map((entry) => {
       const id = asString((entry as { id?: unknown }).id);
@@ -65,7 +67,7 @@ function asTracks(
   if (!Array.isArray(value)) {
     return undefined;
   }
-  const tracks = value.map((entry) => {
+  return value.map((entry) => {
     const track = entry as {
       id?: unknown;
       type?: unknown;
@@ -83,13 +85,13 @@ function asTracks(
       name: asString(track.name),
     };
   });
-  return tracks.length > 0 ? tracks : undefined;
 }
 
 function asStringArray(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) {
     return undefined;
   }
+  if (value.length === 0) return [];
   const items = value.filter((item): item is string => typeof item === "string");
   return items.length > 0 ? items : undefined;
 }
