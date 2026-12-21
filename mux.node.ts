@@ -256,31 +256,33 @@ export const backfillAssets = action({
     let missingUserId = 0;
 
     for await (const asset of mux.video.assets.list({ limit: 100 })) {
-      if (scanned >= maxAssets) break;
       scanned += 1;
 
       const assetObj = asset as unknown as Record<string, unknown>;
       const muxAssetId = asString(assetObj.id);
-      if (!muxAssetId) continue;
+      if (muxAssetId) {
+        await ctx.runMutation(internal.sync.upsertAssetFromPayload, {
+          asset: assetObj,
+        });
+        syncedAssets += 1;
 
-      await ctx.runMutation(internal.sync.upsertAssetFromPayload, {
-        asset: assetObj,
-      });
-      syncedAssets += 1;
+        if (includeVideoMetadata) {
+          const passthroughUserId = asString(assetObj.passthrough);
+          const userId =
+            passthroughUserId ??
+            asString(args.defaultUserId) ??
+            DEFAULT_METADATA_USER_ID;
 
-      if (!includeVideoMetadata) continue;
+          await ctx.runMutation(api.videos.upsertVideoMetadata, {
+            muxAssetId,
+            userId,
+          });
+          metadataUpserts += 1;
+        }
+      }
 
-      const passthroughUserId = asString(assetObj.passthrough);
-      const userId =
-        passthroughUserId ??
-        asString(args.defaultUserId) ??
-        DEFAULT_METADATA_USER_ID;
-
-      await ctx.runMutation(api.videos.upsertVideoMetadata, {
-        muxAssetId,
-        userId,
-      });
-      metadataUpserts += 1;
+      // Advancing the SDK iterator can fetch another page.
+      if (scanned >= maxAssets) break;
     }
 
     return {

@@ -108,29 +108,32 @@ export const backfillMux = action({
     let missingUserId = 0;
 
     for await (const asset of mux.video.assets.list({ limit: 100 })) {
-      if (scanned >= maxAssets) break;
       scanned += 1;
-      if (!asset.id) continue;
+      if (asset.id) {
+        await ctx.runMutation(components.${name}.sync.upsertAssetFromPayloadPublic, {
+          asset: asset as unknown as Record<string, unknown>,
+        });
+        syncedAssets += 1;
 
-      await ctx.runMutation(components.${name}.sync.upsertAssetFromPayloadPublic, {
-        asset: asset as unknown as Record<string, unknown>,
-      });
-      syncedAssets += 1;
+        if (includeVideoMetadata) {
+          const metadata = parseMetadataPassthrough(asset.passthrough);
+          const userId = metadata.userId ?? asString(args.defaultUserId) ?? "default";
 
-      if (!includeVideoMetadata) continue;
-      const metadata = parseMetadataPassthrough(asset.passthrough);
-      const userId = metadata.userId ?? asString(args.defaultUserId) ?? "default";
+          await ctx.runMutation(components.${name}.videos.upsertVideoMetadata, {
+            muxAssetId: asset.id,
+            userId,
+            title: metadata.title,
+            description: metadata.description,
+            tags: metadata.tags,
+            visibility: metadata.visibility,
+            custom: metadata.custom,
+          });
+          metadataUpserts += 1;
+        }
+      }
 
-      await ctx.runMutation(components.${name}.videos.upsertVideoMetadata, {
-        muxAssetId: asset.id,
-        userId,
-        title: metadata.title,
-        description: metadata.description,
-        tags: metadata.tags,
-        visibility: metadata.visibility,
-        custom: metadata.custom,
-      });
-      metadataUpserts += 1;
+      // Advancing the SDK iterator can fetch another page.
+      if (scanned >= maxAssets) break;
     }
 
     return { scanned, syncedAssets, metadataUpserts, missingUserId };
