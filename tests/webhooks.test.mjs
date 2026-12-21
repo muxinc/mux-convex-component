@@ -91,6 +91,8 @@ const implementations = [
     name: "component",
     file: join(root, "mux.node.ts"),
     exportName: "ingestWebhook",
+    backfillFile: join(root, "mux.node.ts"),
+    backfillExport: "backfillAssets",
     suffix: "",
     credentials: { args: { muxTokenId: "token-id", muxTokenSecret: "token-secret" }, env: {} },
   },
@@ -98,6 +100,8 @@ const implementations = [
     name: "generated scaffold",
     file: join(project, "convex/muxWebhook.ts"),
     exportName: "ingestMuxWebhook",
+    backfillFile: join(project, "convex/migrations.ts"),
+    backfillExport: "backfillMux",
     suffix: "Public",
     credentials: { args: {}, env: { MUX_TOKEN_ID: "token-id", MUX_TOKEN_SECRET: "token-secret" } },
   },
@@ -133,6 +137,57 @@ async function invokeWithCredentials(implementation, payload) {
     return { calls, result: await promise };
   } finally {
     for (const key of Object.keys(env)) delete process.env[key];
+  }
+}
+
+for (const { name, backfillFile, backfillExport, credentials } of implementations) {
+  for (const [maxAssets, includeVideoMetadata, expectedPages, skipLast] of [
+    [100, true, 1, false],
+    [101, true, 2, false],
+    [200, false, 2, false],
+    [100, true, 1, true],
+  ]) {
+    const suffix = skipLast ? " with a missing final id" : "";
+    test(`${name}: backfill fetches only the pages needed for ${maxAssets} assets${suffix}`, async () => {
+      const cursors = [];
+      class PaginatedMux extends RealMux {
+        constructor(options) {
+          super({
+            ...options,
+            maxRetries: 0,
+            fetch: async (url) => {
+              const cursor = new URL(url).searchParams.get("cursor");
+              cursors.push(cursor);
+              if (cursors.length > expectedPages) return new Response("unexpected page", { status: 503 });
+              const offset = Number(cursor);
+              const data = Array.from({ length: 100 }, (_, i) => ({ id: `asset-${offset + i}` }));
+              if (skipLast) data[99] = {};
+              return Response.json({ data, next_cursor: String(offset + 100) });
+            },
+          });
+        }
+      }
+
+      const handler = loadModule(backfillFile, { "@mux/ts": PaginatedMux })[backfillExport]._handler;
+      const { args, env } = credentials;
+      Object.assign(process.env, env);
+      try {
+        const writes = [];
+        const ctx = { async runMutation(ref, args) { writes.push(args); } };
+        const result = await handler(ctx, {
+          ...args, maxAssets, includeVideoMetadata,
+        });
+        assert.deepEqual(cursors, expectedPages === 1 ? [null] : [null, "100"]);
+        assert.equal(result.scanned, maxAssets);
+        const synced = skipLast ? maxAssets - 1 : maxAssets;
+        assert.equal(result.syncedAssets, synced);
+        assert.equal(result.metadataUpserts, includeVideoMetadata ? synced : 0);
+        assert.equal(writes.length, includeVideoMetadata ? 2 * synced : synced);
+        assert.equal(writes.at(-1).muxAssetId ?? writes.at(-1).asset.id, `asset-${synced - 1}`);
+      } finally {
+        for (const key of Object.keys(env)) delete process.env[key];
+      }
+    });
   }
 }
 
